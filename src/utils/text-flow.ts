@@ -59,8 +59,11 @@ export interface DocCursor {
 
 export interface PlacedLine {
   text: string
+  width: number
   x: number
   y: number
+  slotLeft: number
+  slotRight: number
   kind: 'primary' | 'ambient'
 }
 
@@ -141,7 +144,10 @@ export function convexHull(points: readonly Point2D[]): Point2D[] {
   }
   const spanX = maxX - minX
   const spanY = maxY - minY
-  const areaTol = Math.max(SUBNORMAL_FLOOR, (spanX * spanX + spanY * spanY) * 1e-11)
+  const diagSq = spanX * spanX + spanY * spanY
+  const areaTol = Number.isFinite(diagSq)
+    ? Math.max(SUBNORMAL_FLOOR, diagSq * 1e-11)
+    : SUBNORMAL_FLOOR
 
   // Drop only forward-collinear vertices; preserve sharp outer spikes.
   let changed = true
@@ -352,11 +358,35 @@ export function resolveLineDrawX(slot: OrderedSlot, lineWidth: number, centerX: 
   return slot.left
 }
 
+function computeInkWidth(
+  para: PreparedTextWithSegments,
+  startSeg: number,
+  endSeg: number,
+  endGrapheme: number,
+  rawWidth: number,
+): number {
+  let width = rawWidth
+  if (endGrapheme === 0) {
+    for (let i = endSeg - 1; i >= startSeg; i -= 1) {
+      const seg = para.segments[i]
+      if (seg === undefined || seg.trim().length > 0) break
+      width -= para.widths[i] ?? 0
+    }
+  }
+  return Math.max(0, width)
+}
+
 export function stepDocumentLine(
   doc: PreparedDocument,
   cursor: DocCursor,
   maxWidth: number,
-): { text: string; width: number; paragraphEnd: boolean; next: DocCursor } | null {
+): {
+  text: string
+  width: number
+  inkWidth: number
+  paragraphEnd: boolean
+  next: DocCursor
+} | null {
   const { paragraphIndex, segmentIndex, graphemeIndex } = cursor
   if (paragraphIndex >= doc.paragraphs.length) return null
   const para = doc.paragraphs[paragraphIndex]!
@@ -364,6 +394,7 @@ export function stepDocumentLine(
     return {
       text: '',
       width: 0,
+      inkWidth: 0,
       paragraphEnd: true,
       next: { paragraphIndex: paragraphIndex + 1, segmentIndex: 0, graphemeIndex: 0 },
     }
@@ -385,9 +416,18 @@ export function stepDocumentLine(
       line.end.graphemeIndex === 0 &&
       layoutNextLine(para, line.end, safeW) === null)
 
+  const inkWidth = computeInkWidth(
+    para,
+    line.start.segmentIndex,
+    line.end.segmentIndex,
+    line.end.graphemeIndex,
+    line.width,
+  )
+
   return {
     text: line.text,
     width: line.width,
+    inkWidth,
     paragraphEnd: atEnd,
     next: atEnd
       ? { paragraphIndex: paragraphIndex + 1, segmentIndex: 0, graphemeIndex: 0 }
@@ -408,13 +448,18 @@ export function layoutVisibleLines(
   const lines: PlacedLine[] = []
   let cursor = startCursor
   for (const slot of slots) {
-    const stepped = stepDocumentLine(doc, cursor, slot.right - slot.left)
+    const slotW = slot.right - slot.left
+    const stepped = stepDocumentLine(doc, cursor, slotW)
     if (stepped === null) break
     cursor = stepped.next
+    const clampedWidth = Math.min(stepped.inkWidth, slotW)
     lines.push({
       text: stepped.text,
-      x: resolveLineDrawX(slot, stepped.width, hullCenterX),
+      width: clampedWidth,
+      x: resolveLineDrawX(slot, clampedWidth, hullCenterX),
       y: slot.y,
+      slotLeft: slot.left,
+      slotRight: slot.right,
       kind: slot.kind,
     })
   }

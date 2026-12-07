@@ -85,6 +85,8 @@ onMounted(() => {
 onUnmounted(() => {
   window.clearTimeout(noticeTimer)
   engine?.dispose()
+  engine = null
+  delete (window as unknown as { __PRETEXT_ENGINE__?: StageController }).__PRETEXT_ENGINE__
 })
 </script>
 
@@ -317,6 +319,9 @@ onUnmounted(() => {
 }
 .drawer {
   width: min(350px, calc(100vw - 2rem));
+  max-height: calc(100svh - 4.8rem);
+  overflow-y: auto;
+  touch-action: pan-y;
   padding: 0.9rem;
   border-radius: 14px;
   background: rgba(5, 13, 24, 0.9);

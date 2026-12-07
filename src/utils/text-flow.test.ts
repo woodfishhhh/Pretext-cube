@@ -2,13 +2,20 @@ import fc from 'fast-check'
 import { beforeAll, describe, expect, it } from 'vitest'
 
 import { CURATED_ARTICLES } from '../assets/articles'
-import { POLYTOPE_LIST, POLYTOPES, project4DPoint, rotateAndProject4DInto } from './polytopes'
+import {
+  POLYTOPE_LIST,
+  POLYTOPES,
+  project4DPoint,
+  rotate4DInto,
+  rotateAndProject4DInto,
+} from './polytopes'
 import {
   buildFlowRows,
   carveTextLineSlots,
   convexHull,
   getPolygonIntervalForBand,
   layoutEntireDocument,
+  layoutVisibleLines,
   maxHullDisplacement,
   normalizeSourceText,
   orderFlowSlots,
@@ -224,28 +231,20 @@ describe('Invariant 4: 4D Polytope Topology & Norm Conservation', () => {
     expect(Number.isFinite(p.z)).toBe(true)
   })
 
-  it('preserves Euclidean norm under 4D orthogonal rotation before perspective division', () => {
+  it('preserves Euclidean norm under production rotate4DInto orthogonal rotation', () => {
     fc.assert(
       fc.property(
         fc.constantFrom(...POLYTOPE_LIST),
         fc.double({ min: -100, max: 100, noNaN: true, noDefaultInfinity: true }),
         fc.double({ min: -100, max: 100, noNaN: true, noDefaultInfinity: true }),
         (spec, axw, ayz) => {
-          const cxw = Math.cos(axw)
-          const sxw = Math.sin(axw)
-          const cyz = Math.cos(ayz)
-          const syz = Math.sin(ayz)
+          const rotated = new Float32Array(spec.vertexCount * 4)
+          rotate4DInto(spec.vertices, spec.vertexCount, axw, ayz, rotated)
           for (let i = 0; i < spec.vertexCount; i += 1) {
             const b = i * 4
-            const x = spec.vertices[b]!
-            const y = spec.vertices[b + 1]!
-            const z = spec.vertices[b + 2]!
-            const w = spec.vertices[b + 3]!
-            const rx = x * cxw - w * sxw
-            const rw = x * sxw + w * cxw
-            const ry = y * cyz - z * syz
-            const rz = y * syz + z * cyz
-            expect(rx * rx + ry * ry + rz * rz + rw * rw).toBeCloseTo(2, 5)
+            const normSq =
+              rotated[b]! ** 2 + rotated[b + 1]! ** 2 + rotated[b + 2]! ** 2 + rotated[b + 3]! ** 2
+            expect(normSq).toBeCloseTo(2, 5)
           }
         },
       ),
@@ -477,20 +476,73 @@ describe('Invariant 2 & 6: Zero-Intrusion & Slot Disjointness (Repel & Attract)'
             }
           }
 
-          // Ordering preserves slot count exactly and draw X stays inside its slot
+          // Ordering preserves slot count exactly and real layoutVisibleLines output stays inside slots & outside hull
           const ordered = orderFlowSlots(rows, viewportWidth * 0.5)
           const flatCount = rows.reduce((s, r) => s + r.slots.length, 0)
           expect(ordered.length).toBe(flatCount)
-          for (const slot of ordered) {
-            const lineW = (slot.right - slot.left) * 0.6
-            const drawX = resolveLineDrawX(slot, lineW, viewportWidth * 0.5)
-            expect(drawX).toBeGreaterThanOrEqual(slot.left - 1e-6)
-            expect(drawX + lineW).toBeLessThanOrEqual(slot.right + 1e-6)
+          const sampleDoc = prepareDocument(
+            '超立方体投影   https://pretext.woodfish.site/4d-polytope/superlongsegment   Tesseract ✨',
+            '500 16px serif',
+          )
+          const placed = layoutVisibleLines(
+            sampleDoc,
+            ordered,
+            { paragraphIndex: 0, segmentIndex: 0, graphemeIndex: 0 },
+            viewportWidth * 0.5,
+          )
+          for (const line of placed) {
+            expect(line.x).toBeGreaterThanOrEqual(line.slotLeft - 1e-6)
+            expect(line.x + line.width).toBeLessThanOrEqual(line.slotRight + 1e-6)
+            if (line.width > 0) {
+              expect(
+                rectIntersectsConvexHullInterior(
+                  line.x,
+                  line.x + line.width,
+                  line.y,
+                  line.y + lineHeight,
+                  hull,
+                ),
+              ).toBe(false)
+            }
           }
         },
       ),
       { numRuns: 250 },
     )
+  })
+
+  it('keeps right-aligned Attract lines flush against hull even with trailing spaces', () => {
+    const hull = [
+      { x: 500, y: 200 },
+      { x: 700, y: 200 },
+      { x: 700, y: 500 },
+      { x: 500, y: 500 },
+    ]
+    const rows = buildFlowRows({
+      viewportWidth: 1200,
+      viewportHeight: 800,
+      topInset: 220,
+      bottomInset: 260,
+      lineHeight: 28,
+      screenPadding: 60,
+      objectPadding: 32,
+      minSlotWidth: 80,
+      hull,
+      physicsMode: 'attract',
+    })
+    const ordered = orderFlowSlots(rows, 600)
+    const leftSlot = ordered.find((s) => s.align === 'right')!
+    expect(leftSlot).toBeDefined()
+    const doc = prepareDocument('超立方体        ', '500 16px serif')
+    const [line] = layoutVisibleLines(
+      doc,
+      [leftSlot],
+      { paragraphIndex: 0, segmentIndex: 0, graphemeIndex: 0 },
+      600,
+    )
+    expect(line).toBeDefined()
+    expect(line!.x + line!.width).toBeCloseTo(leftSlot.right, 5)
+    expect(resolveLineDrawX(leftSlot, line!.width, 600)).toBeCloseTo(line!.x, 5)
   })
 
   it('finds exact polygon band intervals and skips dirty hulls below 0.5px threshold', () => {

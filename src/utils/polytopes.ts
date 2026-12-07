@@ -155,6 +155,35 @@ export const POLYTOPE_LIST: readonly PolytopeSpec[] = [
   POLYTOPES['24-cell'],
 ]
 
+export function rotate4DInto(
+  src: Float32Array,
+  vertexCount: number,
+  angleXW: number,
+  angleYZ: number,
+  out4D: Float32Array,
+): void {
+  const safeXW = Number.isFinite(angleXW) ? angleXW : 0
+  const safeYZ = Number.isFinite(angleYZ) ? angleYZ : 0
+  const cxw = Math.cos(safeXW)
+  const sxw = Math.sin(safeXW)
+  const cyz = Math.cos(safeYZ)
+  const syz = Math.sin(safeYZ)
+
+  for (let i = 0; i < vertexCount; i += 1) {
+    const b4 = i * 4
+    const x0 = clampCoord(src[b4] ?? 0)
+    const y0 = clampCoord(src[b4 + 1] ?? 0)
+    const z0 = clampCoord(src[b4 + 2] ?? 0)
+    const w0 = clampCoord(src[b4 + 3] ?? 0)
+    out4D[b4] = x0 * cxw - w0 * sxw
+    out4D[b4 + 1] = y0 * cyz - z0 * syz
+    out4D[b4 + 2] = y0 * syz + z0 * cyz
+    out4D[b4 + 3] = x0 * sxw + w0 * cxw
+  }
+}
+
+const sharedRotated4D = new Float32Array(MAX_POLYTOPE_VERTICES * 4)
+
 export function rotateAndProject4DInto(
   src: Float32Array,
   vertexCount: number,
@@ -164,28 +193,21 @@ export function rotateAndProject4DInto(
   scale: number,
   out3D: Float32Array,
 ): void {
-  const cxw = Math.cos(Number.isFinite(angleXW) ? angleXW : 0)
-  const sxw = Math.sin(Number.isFinite(angleXW) ? angleXW : 0)
-  const cyz = Math.cos(Number.isFinite(angleYZ) ? angleYZ : 0)
-  const syz = Math.sin(Number.isFinite(angleYZ) ? angleYZ : 0)
   const safeDist = Number.isFinite(distance4D) ? Math.max(distance4D, 1.8) : 3.1
   const safeScale = Number.isFinite(scale) ? Math.max(0.01, Math.min(100, scale)) : 1
+  const rotBuf =
+    vertexCount <= MAX_POLYTOPE_VERTICES ? sharedRotated4D : new Float32Array(vertexCount * 4)
+
+  rotate4DInto(src, vertexCount, angleXW, angleYZ, rotBuf)
 
   for (let i = 0; i < vertexCount; i += 1) {
     const b4 = i * 4
-    const x0 = clampCoord(src[b4] ?? 0)
-    const y0 = clampCoord(src[b4 + 1] ?? 0)
-    const z0 = clampCoord(src[b4 + 2] ?? 0)
-    const w0 = clampCoord(src[b4 + 3] ?? 0)
-    const rx = x0 * cxw - w0 * sxw
-    const rw = x0 * sxw + w0 * cxw
-    const ry = y0 * cyz - z0 * syz
-    const rz = y0 * syz + z0 * cyz
+    const rw = rotBuf[b4 + 3]!
     const factor = (safeDist / Math.max(safeDist - rw, 0.25)) * safeScale
     const b3 = i * 3
-    out3D[b3] = rx * factor
-    out3D[b3 + 1] = ry * factor
-    out3D[b3 + 2] = rz * factor
+    out3D[b3] = rotBuf[b4]! * factor
+    out3D[b3 + 1] = rotBuf[b4 + 1]! * factor
+    out3D[b3 + 2] = rotBuf[b4 + 2]! * factor
   }
 }
 

@@ -25,7 +25,7 @@ docs/
 
 - Strict TypeScript (`strict: true`, `noUnusedLocals: true`, `erasableSyntaxOnly: true`), zero `any` / `@ts-ignore`.
 - Prettier formatting enforced via `npm run format` / `npm run format:check` (`.prettierrc`).
-- Zero per-frame heap allocations in `src/engine/stage.ts` hot loop; dirty-hull `< 0.5px` skip and stationary idle sleep.
+- Zero per-frame WebGL buffer allocations in `src/engine/stage.ts` hot loop; dirty-hull `< 0.5px` skip and stationary idle sleep.
 - All mathematical & typography invariants in `docs/invariants.md` are verified by `fast-check` in `src/utils/text-flow.test.ts`.
 
 ## COMMANDS

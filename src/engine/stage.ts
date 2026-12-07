@@ -192,6 +192,7 @@ export function createStageEngine(
   let lastSlots: OrderedSlot[] = []
   let sceneDirty = true
   let textDirty = true
+  let disposed = false
   let rafId = 0
 
   const stats: StageStats = {
@@ -337,7 +338,11 @@ export function createStageEngine(
     }
   }
 
-  function renderFrame(dt: number, force: boolean) {
+  function renderFrame(dt: number, force: boolean, snapshotOnly = false) {
+    if (reducedMotion.matches) {
+      inertiaXW = 0
+      inertiaYZ = 0
+    }
     const rotating = !reducedMotion.matches && config.speed > 0 && !dragging
     const hasInertia = Math.abs(inertiaXW) >= 1e-4 || Math.abs(inertiaYZ) >= 1e-4
     const zoomDelta = config.zoom - curZoom
@@ -357,22 +362,24 @@ export function createStageEngine(
       return
     }
 
-    if (Math.abs(zoomDelta) > 0.001) {
-      curZoom += zoomDelta * Math.min(1, dt * 12)
-      updateCameraZ()
-    } else curZoom = config.zoom
+    if (!snapshotOnly) {
+      if (Math.abs(zoomDelta) > 0.001) {
+        curZoom += zoomDelta * Math.min(1, dt * 12)
+        updateCameraZ()
+      } else curZoom = config.zoom
 
-    curDepth =
-      Math.abs(depthDelta) > 0.001 ? curDepth + depthDelta * Math.min(1, dt * 12) : config.depth4D
-    if (Math.abs(interactDelta) >= 0.004) {
-      interactMix += interactDelta * Math.min(1, dt * 10)
-      textDirty = true
-    } else interactMix = dragging ? 1 : 0
-    if (morph < 1) morph = Math.min(1, morph + dt * 3.2)
+      curDepth =
+        Math.abs(depthDelta) > 0.001 ? curDepth + depthDelta * Math.min(1, dt * 12) : config.depth4D
+      if (Math.abs(interactDelta) >= 0.004) {
+        interactMix += interactDelta * Math.min(1, dt * 10)
+        textDirty = true
+      } else interactMix = dragging ? 1 : 0
+      if (morph < 1) morph = Math.min(1, morph + dt * 3.2)
+    }
 
     if (moving) {
-      animTime += dt * config.speed
-      if (!dragging && !reducedMotion.matches) {
+      if (!snapshotOnly && !dragging && !reducedMotion.matches) {
+        animTime += dt * config.speed
         rotXW += dt * 0.34 * config.speed + inertiaXW
         rotYZ += dt * 0.21 * config.speed + inertiaYZ
         inertiaXW = Math.abs(inertiaXW) < 1e-4 ? 0 : inertiaXW * 0.935
@@ -530,8 +537,13 @@ export function createStageEngine(
     lastTouchY = e.clientY
     rotXW += dx * 0.0085
     rotYZ += dy * 0.0065
-    inertiaXW = dx * 0.00058
-    inertiaYZ = dy * 0.00042
+    if (reducedMotion.matches) {
+      inertiaXW = 0
+      inertiaYZ = 0
+    } else {
+      inertiaXW = dx * 0.00058
+      inertiaYZ = dy * 0.00042
+    }
     sceneDirty = true
   }
 
@@ -594,7 +606,11 @@ export function createStageEngine(
   window.addEventListener('pointerup', onPointerUp)
   window.addEventListener('pointercancel', onPointerUp)
   window.addEventListener('wheel', onWheel, { passive: false })
-  if ('fonts' in document) void document.fonts.ready.then(prepareText)
+  if ('fonts' in document) {
+    void document.fonts.ready.then(() => {
+      if (!disposed) prepareText()
+    })
+  }
   rafId = requestAnimationFrame(tick)
 
   return {
@@ -604,8 +620,8 @@ export function createStageEngine(
       config = { ...prev, ...patch }
       if (patch.polytope && patch.polytope !== prev.polytope) {
         applyTopology(patch.polytope)
-        morph = 0
-        inertiaXW += 0.025
+        morph = reducedMotion.matches ? 1 : 0
+        if (!reducedMotion.matches) inertiaXW += 0.025
         sceneDirty = textDirty = true
       }
       if (patch.physicsMode && patch.physicsMode !== prev.physicsMode) textDirty = true
@@ -616,8 +632,15 @@ export function createStageEngine(
       }
     },
     exportPng() {
-      renderFrame(0, true)
-      const scale = Math.min(2, Math.max(dpr, 2))
+      const scale = 2
+      const prevDpr = dpr
+      if (prevDpr < scale) {
+        dpr = scale
+        renderer.setPixelRatio(scale)
+        textCanvas.width = Math.round(width * scale)
+        textCanvas.height = Math.round(height * scale)
+      }
+      renderFrame(0, true, true)
       const exp = document.createElement('canvas')
       exp.width = Math.max(1, Math.round(width * scale))
       exp.height = Math.max(1, Math.round(height * scale))
@@ -638,9 +661,18 @@ export function createStageEngine(
         28,
         height - 20,
       )
-      return exp.toDataURL('image/png')
+      const url = exp.toDataURL('image/png')
+      if (prevDpr < scale) {
+        dpr = prevDpr
+        renderer.setPixelRatio(prevDpr)
+        textCanvas.width = Math.round(width * prevDpr)
+        textCanvas.height = Math.round(height * prevDpr)
+        renderFrame(0, true, true)
+      }
+      return url
     },
     dispose() {
+      disposed = true
       cancelAnimationFrame(rafId)
       window.removeEventListener('resize', resize)
       window.removeEventListener('pointerdown', onPointerDown)
