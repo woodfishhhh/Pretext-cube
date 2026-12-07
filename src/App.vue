@@ -1,275 +1,453 @@
 <script setup lang="ts">
-  import { shallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 
-  import HypercubeStage from './components/HypercubeStage.vue'
-  import OrbitTextLayer from './components/OrbitTextLayer.vue'
-  import type { ProjectionSnapshot } from './types/exhibition'
+import { CURATED_ARTICLES } from './assets/articles'
+import { createStageEngine, type StageController } from './engine/stage'
+import { POLYTOPE_LIST, POLYTOPES, type PolytopeId } from './utils/polytopes'
+import type { PhysicsMode } from './utils/text-flow'
 
-  const projection = shallowRef<ProjectionSnapshot | null>(null)
-  const isInteracting = shallowRef(false)
-  const animationSpeed = shallowRef(0.1)
-  const scrollProgress = shallowRef(0)
+const query = new URLSearchParams(window.location.search)
+const isEmbed = query.get('embed') === '1'
+const qPoly = query.get('polytope')
 
-  function handleProjectionChange(nextProjection: ProjectionSnapshot) {
-    projection.value = nextProjection
-  }
+const stageHost = useTemplateRef<HTMLDivElement>('stageHost')
+const textCanvas = useTemplateRef<HTMLCanvasElement>('textCanvas')
 
-  function handleInteractionChange(nextValue: boolean) {
-    isInteracting.value = nextValue
-  }
+const polytope = ref<PolytopeId>(qPoly === '16-cell' || qPoly === '24-cell' ? qPoly : '8-cell')
+const physicsMode = ref<PhysicsMode>(query.get('mode') === 'attract' ? 'attract' : 'repel')
+const articleId = ref(CURATED_ARTICLES[0]!.id)
+const customText = ref(CURATED_ARTICLES[0]!.content)
+const isCustom = ref(false)
+const speed = ref(0.1)
+const depth4D = ref(3.1)
+const zoom = ref(1)
+const scrollProgress = ref(0)
+const panelOpen = ref(false)
+const exportNotice = ref(false)
 
-  function handleProgressChange(progress: number) {
-    scrollProgress.value = progress
-  }
+let engine: StageController | null = null
+let noticeTimer = 0
+const activeSpec = computed(() => POLYTOPES[polytope.value])
+
+function selectArticle(id: string) {
+  const found = CURATED_ARTICLES.find((a) => a.id === id)
+  if (!found) return
+  articleId.value = found.id
+  customText.value = found.content
+  isCustom.value = false
+}
+
+function handleExportPng() {
+  if (!engine) return
+  const link = document.createElement('a')
+  link.href = engine.exportPng()
+  link.download = `pretext-${polytope.value}-${physicsMode.value}.png`
+  link.click()
+  exportNotice.value = true
+  window.clearTimeout(noticeTimer)
+  noticeTimer = window.setTimeout(() => (exportNotice.value = false), 1600)
+}
+
+watch([polytope, physicsMode, speed, depth4D, zoom, customText], () => {
+  engine?.updateConfig({
+    polytope: polytope.value,
+    physicsMode: physicsMode.value,
+    speed: speed.value,
+    depth4D: depth4D.value,
+    zoom: zoom.value,
+    text: customText.value,
+  })
+})
+
+onMounted(() => {
+  if (!stageHost.value || !textCanvas.value) return
+  engine = createStageEngine(
+    stageHost.value,
+    textCanvas.value,
+    {
+      polytope: polytope.value,
+      physicsMode: physicsMode.value,
+      speed: speed.value,
+      depth4D: depth4D.value,
+      zoom: zoom.value,
+      text: customText.value,
+      embed: isEmbed,
+    },
+    {
+      onProgress: (p) => (scrollProgress.value = p),
+      onZoomChange: (z) => (zoom.value = z),
+      onDepthChange: (d) => (depth4D.value = d),
+    },
+  )
+  ;(window as unknown as { __PRETEXT_ENGINE__?: StageController }).__PRETEXT_ENGINE__ = engine
+})
+
+onUnmounted(() => {
+  window.clearTimeout(noticeTimer)
+  engine?.dispose()
+})
 </script>
 
 <template>
-  <main class="exhibit-shell">
-    <div class="exhibit-shell__atmosphere" aria-hidden="true"></div>
+  <main class="shell">
+    <div class="atmosphere" aria-hidden="true"></div>
+    <div ref="stageHost" class="layer stage-webgl"></div>
+    <canvas ref="textCanvas" class="layer stage-text" aria-label="四维流式排版画布"></canvas>
 
-    <header class="exhibit-shell__header">
-      <p class="exhibit-shell__eyebrow">一个Pretext Demo</p>
-      <h1 class="exhibit-shell__title">HYPERCUBE</h1>
-    </header>
+    <template v-if="!isEmbed">
+      <header class="hud header">
+        <p class="kicker">PRETEXT · 4D TYPOGRAPHY</p>
+        <h1 class="title">{{ activeSpec.title }}</h1>
+      </header>
 
-    <aside class="exhibit-shell__meta exhibit-shell__meta--left">
-      <p class="exhibit-shell__meta-label">几何参数</p>
-      <p class="exhibit-shell__meta-copy">16 顶点 / 32 边 / 24 面 / 8 胞体</p>
-    </aside>
+      <div class="dock" data-ui-control>
+        <div class="capsule">
+          <span class="badge"
+            >{{ polytope.toUpperCase() }} · {{ physicsMode === 'repel' ? '排斥' : '引力' }}</span
+          >
+          <button
+            type="button"
+            class="btn btn--accent"
+            data-action="toggle-panel"
+            :aria-expanded="panelOpen"
+            @click="panelOpen = !panelOpen"
+          >
+            {{ panelOpen ? '收起' : '控制台' }}
+          </button>
+        </div>
 
-    <aside class="exhibit-shell__meta exhibit-shell__meta--right">
-      <p class="exhibit-shell__meta-label">交互说明</p>
-      <p class="exhibit-shell__meta-copy">左右拖动超立方体 / 滚动滚轮移动文章</p>
-    </aside>
+        <section v-if="panelOpen" class="drawer" aria-label="排版与四维控制面板">
+          <div class="group">
+            <span class="kicker">4D 多面体家族</span>
+            <div class="row">
+              <button
+                v-for="item in POLYTOPE_LIST"
+                :key="item.id"
+                type="button"
+                class="btn"
+                :class="{ active: polytope === item.id }"
+                :data-polytope="item.id"
+                @click="polytope = item.id"
+              >
+                {{ item.label }}
+              </button>
+            </div>
+          </div>
 
-    <div class="exhibit-controls">
-      <label for="speed-slider">运动速度</label>
-      <input id="speed-slider" type="range" min="0" max="3" step="0.1" v-model.number="animationSpeed"
-        class="custom-slider" />
-    </div>
+          <div class="group">
+            <span class="kicker">排版力学模式</span>
+            <div class="row">
+              <button
+                type="button"
+                class="btn"
+                :class="{ active: physicsMode === 'repel' }"
+                data-mode="repel"
+                @click="physicsMode = 'repel'"
+              >
+                排斥绕流
+              </button>
+              <button
+                type="button"
+                class="btn"
+                :class="{ active: physicsMode === 'attract' }"
+                data-mode="attract"
+                @click="physicsMode = 'attract'"
+              >
+                引力贴边
+              </button>
+            </div>
+          </div>
 
-    <div class="custom-scrollbar">
-      <div class="custom-scrollbar-track">
-        <div class="custom-scrollbar-thumb" :style="{ top: `${scrollProgress * 85}%` }"></div>
+          <div class="group">
+            <span class="kicker">精选短文 / 自由贴字</span>
+            <div class="row">
+              <button
+                v-for="art in CURATED_ARTICLES"
+                :key="art.id"
+                type="button"
+                class="btn"
+                :class="{ active: !isCustom && articleId === art.id }"
+                :data-article="art.id"
+                @click="selectArticle(art.id)"
+              >
+                {{ art.title }}
+              </button>
+            </div>
+            <textarea
+              class="editor"
+              rows="4"
+              :value="customText"
+              placeholder="直接粘贴或编辑任意中英文段落，实时绕 4D 多面体流式排版…"
+              data-testid="custom-text"
+              @input="
+                (e) => {
+                  customText = (e.target as HTMLTextAreaElement).value
+                  isCustom = true
+                }
+              "
+            ></textarea>
+          </div>
+
+          <div class="group">
+            <label class="slider"
+              ><span>运动速度 {{ speed.toFixed(1) }}</span
+              ><input
+                id="speed-slider"
+                v-model.number="speed"
+                type="range"
+                min="0"
+                max="3"
+                step="0.1"
+            /></label>
+            <label class="slider"
+              ><span>4D 深度 {{ depth4D.toFixed(1) }}</span
+              ><input v-model.number="depth4D" type="range" min="2.2" max="5.5" step="0.1"
+            /></label>
+            <label class="slider"
+              ><span>视图缩放 {{ zoom.toFixed(2) }}×</span
+              ><input v-model.number="zoom" type="range" min="0.65" max="1.45" step="0.05"
+            /></label>
+          </div>
+
+          <button
+            type="button"
+            class="btn btn--export"
+            data-action="export-png"
+            @click="handleExportPng"
+          >
+            {{ exportNotice ? '已导出高清 PNG' : '导出 2× 高清排版帧 PNG' }}
+          </button>
+        </section>
       </div>
-    </div>
 
-    <OrbitTextLayer :projection="projection" :is-interacting="isInteracting" @progress-change="handleProgressChange" />
-    <HypercubeStage :speed="animationSpeed" @projection-change="handleProjectionChange"
-      @interaction-change="handleInteractionChange" />
+      <aside class="hud meta-left">
+        <p class="kicker">几何不变量</p>
+        <p class="copy">{{ activeSpec.meta }}</p>
+      </aside>
+      <aside class="hud meta-right">
+        <p class="kicker">交互方式</p>
+        <p class="copy">拖拽旋转 · 滚轮翻页 · Alt/双指缩放 · Shift+滚轮调 4D 深度</p>
+      </aside>
+      <div class="scrollbar" aria-hidden="true">
+        <div class="thumb" :style="{ top: `${scrollProgress * 85}%` }"></div>
+      </div>
+    </template>
   </main>
 </template>
 
 <style scoped>
-  .exhibit-shell {
-    position: relative;
-    width: 100vw;
-    height: 100svh;
-    overflow: hidden;
-    isolation: isolate;
+.shell {
+  position: relative;
+  width: 100vw;
+  height: 100svh;
+  overflow: hidden;
+  isolation: isolate;
+}
+.layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.atmosphere {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 50% 50%, rgba(79, 149, 255, 0.16), transparent 26%),
+    radial-gradient(circle at 26% 24%, rgba(128, 108, 255, 0.14), transparent 34%);
+}
+.stage-webgl {
+  z-index: 4;
+  cursor: grab;
+}
+.stage-webgl:active {
+  cursor: grabbing;
+}
+.stage-text {
+  z-index: 6;
+  pointer-events: none;
+}
+.hud {
+  position: absolute;
+  z-index: 8;
+  pointer-events: none;
+}
+.header {
+  top: 1.6rem;
+  left: 2rem;
+}
+.kicker {
+  color: rgba(164, 194, 222, 0.72);
+  font-size: 0.68rem;
+  letter-spacing: 0.24em;
+}
+.title {
+  color: rgba(247, 251, 255, 0.96);
+  font-size: clamp(1.85rem, 5vw, 4.4rem);
+  font-weight: 500;
+  letter-spacing: -0.05em;
+  line-height: 0.94;
+  margin-top: 0.35rem;
+}
+.dock {
+  position: absolute;
+  top: 1.6rem;
+  right: 2rem;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.6rem;
+}
+.capsule {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.35rem 0.3rem 0.75rem;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(12px);
+}
+.badge {
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  color: rgba(206, 226, 246, 0.8);
+}
+.drawer {
+  width: min(350px, calc(100vw - 2rem));
+  padding: 0.9rem;
+  border-radius: 14px;
+  background: rgba(5, 13, 24, 0.9);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(16px);
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+}
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.btn {
+  border: 1px solid rgba(131, 213, 255, 0.16);
+  background: transparent;
+  color: rgba(214, 232, 248, 0.86);
+  font-size: 0.74rem;
+  padding: 0.32rem 0.62rem;
+  border-radius: 8px;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease;
+}
+.btn:hover {
+  background: rgba(131, 213, 255, 0.14);
+  color: #fff;
+}
+.btn.active {
+  background: rgba(131, 213, 255, 0.24);
+  border-color: rgba(131, 213, 255, 0.5);
+  color: #fff;
+}
+.btn--accent {
+  border-radius: 999px;
+  color: var(--accent);
+  border-color: transparent;
+}
+.btn--export {
+  width: 100%;
+  padding: 0.46rem;
+  background: rgba(131, 213, 255, 0.14);
+  border-color: rgba(131, 213, 255, 0.34);
+}
+.editor {
+  width: 100%;
+  resize: vertical;
+  min-height: 72px;
+  padding: 0.5rem 0.6rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(2, 7, 15, 0.74);
+  font-size: 0.8rem;
+  line-height: 1.48;
+  outline: none;
+}
+.editor:focus {
+  border-color: var(--accent);
+}
+.slider {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.74rem;
+  color: rgba(196, 218, 240, 0.86);
+}
+.slider input {
+  width: 148px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.meta-left {
+  bottom: 1.5rem;
+  left: 2rem;
+}
+.meta-right {
+  bottom: 1.5rem;
+  right: 2rem;
+  text-align: right;
+  max-width: 24rem;
+}
+.copy {
+  margin-top: 0.25rem;
+  color: rgba(224, 235, 245, 0.8);
+  font-size: 0.8rem;
+}
+.scrollbar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 5px;
+  z-index: 10;
+  background: rgba(255, 255, 255, 0.03);
+}
+.thumb {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: 15%;
+  border-radius: 3px;
+  background: rgba(131, 213, 255, 0.45);
+  transition: top 90ms linear;
+}
+@media (max-width: 720px) {
+  .header {
+    top: 0.9rem;
+    left: 1rem;
   }
-
-  .exhibit-shell__atmosphere {
-    position: absolute;
-    inset: 0;
-    z-index: 0;
-    background:
-      radial-gradient(circle at 50% 50%, rgba(79, 149, 255, 0.18), transparent 23%),
-      radial-gradient(circle at 28% 26%, rgba(128, 108, 255, 0.18), transparent 32%),
-      radial-gradient(circle at 78% 76%, rgba(41, 184, 255, 0.12), transparent 28%);
-    filter: blur(18px);
-    pointer-events: none;
+  .dock {
+    top: 0.9rem;
+    right: 1rem;
   }
-
-  .exhibit-shell__header,
-  .exhibit-shell__meta {
-    position: absolute;
-    z-index: 8;
-    pointer-events: none;
-    animation: fadeUp 1s ease both;
+  .badge,
+  .meta-right {
+    display: none;
   }
-
-  .exhibit-shell__header {
-    top: 2.2rem;
-    left: 2.4rem;
-    max-width: min(31rem, 37vw);
+  .capsule {
+    padding: 0.22rem;
   }
-
-  .exhibit-shell__eyebrow {
-    margin: 0 0 0.8rem;
-    color: rgba(188, 213, 236, 0.72);
-    font-size: 0.78rem;
-    letter-spacing: 0.38em;
-    text-transform: uppercase;
+  .meta-left {
+    bottom: 0.9rem;
+    left: 1rem;
   }
-
-  .exhibit-shell__title {
-    margin: 0;
-    color: rgba(247, 251, 255, 0.96);
-    font-size: clamp(3.2rem, 6.1vw, 5.9rem);
-    font-weight: 500;
-    letter-spacing: -0.06em;
-    line-height: 0.9;
-    text-wrap: balance;
-  }
-
-  .exhibit-shell__dek {
-    margin: 1rem 0 0;
-    max-width: 24rem;
-    color: rgba(195, 213, 228, 0.74);
-    font-size: 0.94rem;
-    line-height: 1.5;
-  }
-
-  .exhibit-shell__meta {
-    bottom: 2.2rem;
-    max-width: 17rem;
-  }
-
-  .exhibit-shell__meta--left {
-    left: 2.9rem;
-  }
-
-  .exhibit-shell__meta--right {
-    right: 2.9rem;
-    text-align: right;
-  }
-
-  .exhibit-shell__meta-label {
-    margin: 0 0 0.38rem;
-    color: rgba(144, 174, 201, 0.7);
-    font-size: 0.74rem;
-    letter-spacing: 0.28em;
-    text-transform: uppercase;
-  }
-
-  .exhibit-shell__meta-copy,
-  .exhibit-shell__meta-copy {
-    margin: 0;
-    color: rgba(224, 235, 245, 0.78);
-    font-size: 0.92rem;
-    line-height: 1.45;
-  }
-
-  .exhibit-controls {
-    position: absolute;
-    top: 2.2rem;
-    right: 2.9rem;
-    z-index: 10;
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    animation: fadeUp 1s ease both;
-  }
-
-  .exhibit-controls label {
-    color: rgba(144, 174, 201, 0.7);
-    font-size: 0.74rem;
-    letter-spacing: 0.2em;
-    text-transform: uppercase;
-  }
-
-  .custom-slider {
-    -webkit-appearance: none;
-    appearance: none;
-    width: 120px;
-    height: 4px;
-    background: rgba(129, 168, 202, 0.2);
-    border-radius: 2px;
-    outline: none;
-    cursor: pointer;
-  }
-
-  .custom-slider::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    appearance: none;
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: rgba(131, 213, 255, 0.9);
-    cursor: pointer;
-    box-shadow: 0 0 10px rgba(131, 213, 255, 0.4);
-    transition: transform 0.2s ease;
-  }
-
-  .custom-slider::-webkit-slider-thumb:hover {
-    transform: scale(1.2);
-  }
-
-  .custom-scrollbar {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: 6px;
-    z-index: 10;
-    background: rgba(255, 255, 255, 0.02);
-    border-left: 1px solid rgba(255, 255, 255, 0.05);
-  }
-
-  .custom-scrollbar-track {
-    position: relative;
-    width: 100%;
-    height: 100%;
-  }
-
-  .custom-scrollbar-thumb {
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 15%;
-    background: rgba(131, 213, 255, 0.4);
-    border-radius: 3px;
-    box-shadow: 0 0 8px rgba(131, 213, 255, 0.2);
-    transition: top 0.1s linear;
-  }
-
-  @keyframes fadeUp {
-    from {
-      opacity: 0;
-      transform: translate3d(0, 18px, 0);
-    }
-
-    to {
-      opacity: 1;
-      transform: translate3d(0, 0, 0);
-    }
-  }
-
-  @media (max-width: 900px) {
-    .exhibit-shell__header {
-      top: 1.5rem;
-      left: 1.2rem;
-      right: 1.2rem;
-      max-width: none;
-    }
-
-    .exhibit-controls {
-      top: 1.5rem;
-      right: 1.2rem;
-    }
-
-    .exhibit-shell__dek {
-      max-width: 18rem;
-      font-size: 0.88rem;
-    }
-
-    .exhibit-shell__meta {
-      bottom: 1.25rem;
-      max-width: 12rem;
-    }
-
-    .exhibit-shell__meta--left {
-      left: 1.2rem;
-    }
-
-    .exhibit-shell__meta--right {
-      right: 1.2rem;
-    }
-
-    .exhibit-shell__meta-copy {
-      font-size: 0.82rem;
-    }
-  }
+}
 </style>
